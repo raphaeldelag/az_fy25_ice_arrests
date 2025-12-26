@@ -1,0 +1,39 @@
+---
+title: "az_fy25_arrests"
+output: html_document
+date: "2025-12-26"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+## Load Libraries
+```{r}
+library(tidyverse)
+library(lubridate)
+library(janitor)
+```
+
+## Load ICE Data Files
+```{r}
+# Load ICE administrative arrests data
+arrests <- read_feather("data/arrests-latest.feather") %>%
+  clean_names()
+```
+
+```{r}
+# Load ICE detainers data
+detainers <- read_feather("data/detainers-latest.feather") %>%
+  clean_names()
+```
+
+## Including Plots
+
+You can also embed plots, for example:
+
+```{r pressure, echo=FALSE}
+plot(pressure)
+```
+
+Note that the `echo = FALSE` parameter was added to the code chunk to prevent printing of the R code that generated the plot.
