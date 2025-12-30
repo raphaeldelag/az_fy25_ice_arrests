@@ -1,0 +1,183 @@
+output: html_document
+date: "2025-12-26"
+---
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE)
+```
+```{r}
+library(tidyverse)
+library(lubridate)
+library(janitor)
+library(arrow)
+```
+```{r}
+# Define fiscal year dates
+fy24_start <- as_date("2023-10-01")
+fy24_end   <- as_date("2024-09-30")
+fy25_start <- as_date("2024-10-01")
+fy25_end   <- as_date("2025-09-30")
+inauguration_date <- as_date("2025-01-20")
+```
+```{r}
+# Load data
+arrests <- read_feather("data/arrests-latest.feather") %>%
+  clean_names()
+```
+```{r}
+# Filter to fiscal years
+arrests_fy24 <- arrests %>%
+  filter(apprehension_date >= fy24_start & apprehension_date <= fy24_end)
+
+arrests_fy25 <- arrests %>%
+  filter(apprehension_date >= fy25_start & apprehension_date <= fy25_end)
+```
+```{r}
+# Define arrest types
+arrests_fy24 <- arrests_fy24 %>%
+  mutate(
+    arrest_type = case_when(
+      apprehension_method %in% c("Non-Custodial Arrest", "Located") ~ "Non-Custodial",
+      apprehension_method %in% c("Criminal Alien Program", "CAP Local Incarceration", 
+                                  "CAP State Incarceration", "CAP Federal Incarceration", 
+                                  "287(g) Program") ~ "Custodial",
+      TRUE ~ "Other"
+    )
+  )
+
+arrests_fy25 <- arrests_fy25 %>%
+  mutate(
+    arrest_type = case_when(
+      apprehension_method %in% c("Non-Custodial Arrest", "Located") ~ "Non-Custodial",
+      apprehension_method %in% c("Criminal Alien Program", "CAP Local Incarceration", 
+                                  "CAP State Incarceration", "CAP Federal Incarceration", 
+                                  "287(g) Program") ~ "Custodial",
+      TRUE ~ "Other"
+    )
+  )
+```
+```{r}
+# Filter to Arizona
+az_arrests_fy24 <- arrests_fy24 %>%
+  filter(apprehension_state == "ARIZONA" & 
+         apprehension_aor == "Phoenix Area of Responsibility")
+
+az_arrests_fy25 <- arrests_fy25 %>%
+  filter(apprehension_state == "ARIZONA" & 
+         apprehension_aor == "Phoenix Area of Responsibility")
+```
+```{r}
+# Remove duplicates
+arrests_fy24_clean <- az_arrests_fy24 %>%
+  group_by(unique_identifier) %>%
+  slice_max(order_by = apprehension_date, n = 1, with_ties = FALSE) %>%
+  ungroup()
+
+az_arrests_clean <- az_arrests_fy25 %>%
+  group_by(unique_identifier) %>%
+  slice_max(order_by = apprehension_date, n = 1, with_ties = FALSE) %>%
+  ungroup()
+```
+```{r}
+# Filter to Trump period
+arrests_undertrump <- az_arrests_clean %>%
+  filter(apprehension_date >= inauguration_date)
+```
+
+## Overall Comparison
+```{r}
+fy_arrest_comparison <- tibble(
+  Category = c("Total Arrests", "Custodial Arrests", "Non-Custodial Arrests"),
+  FY24 = c(
+    nrow(arrests_fy24_clean),
+    nrow(filter(arrests_fy24_clean, arrest_type == "Custodial")),
+    nrow(filter(arrests_fy24_clean, arrest_type == "Non-Custodial"))
+  ),
+  FY25 = c(
+    nrow(az_arrests_clean),
+    nrow(filter(az_arrests_clean, arrest_type == "Custodial")),
+    nrow(filter(az_arrests_clean, arrest_type == "Non-Custodial"))
+  )
+)
+
+write_csv(fy_arrest_comparison, "fy24_fy25_arrest_comparison.csv")
+```
+
+## Monthly Trends
+```{r}
+fy24_fy25_monthly <- bind_rows(
+  arrests_fy24_clean %>% 
+    mutate(fiscal_year = "FY24",
+           month = floor_date(apprehension_date, "month")) %>% 
+    count(fiscal_year, month, name = "num_arrests"),
+  
+  az_arrests_clean %>% 
+    mutate(fiscal_year = "FY25",
+           month = floor_date(apprehension_date, "month")) %>% 
+    count(fiscal_year, month, name = "num_arrests")
+)
+
+monthly_averages <- fy24_fy25_monthly %>%
+  group_by(fiscal_year) %>%
+  summarise(
+    avg_monthly = mean(num_arrests),
+    total = sum(num_arrests)
+  )
+
+write_csv(fy24_fy25_monthly, "fy24_fy25_monthly_trends.csv")
+```
+
+## Non-Custodial Arrests
+```{r}
+noncustodial_monthly <- az_arrests_clean %>%
+  filter(arrest_type == "Non-Custodial") %>%
+  mutate(month = floor_date(apprehension_date, "month")) %>%
+  count(month, name = "num_arrests")
+
+write_csv(noncustodial_monthly, "noncustodial_monthly.csv")
+```
+
+## Criminality Analysis
+```{r}
+arrest_type_breakdown <- az_arrests_clean %>%
+  filter(arrest_type %in% c("Non-Custodial", "Custodial")) %>%
+  count(arrest_type, apprehension_criminality) %>%
+  group_by(arrest_type) %>%
+  mutate(percent = n / sum(n) * 100)
+
+write_csv(arrest_type_breakdown, "arrest_type_breakdown.csv")
+```
+```{r}
+noncustodial_criminality_monthly <- az_arrests_clean %>%
+  filter(arrest_type == "Non-Custodial") %>%
+  mutate(
+    month = floor_date(apprehension_date, "month"),
+    no_conviction = apprehension_criminality %in% 
+      c("3 Other Immigration Violator", "2 Pending Criminal Charges")
+  ) %>%
+  group_by(month) %>%
+  summarise(
+    total = n(),
+    no_conviction = sum(no_conviction),
+    pct_no_conviction = (no_conviction / total) * 100
+  )
+
+write_csv(noncustodial_criminality_monthly, "noncustodial_criminality_monthly.csv")
+```
+```{r}
+# Pre-Trump vs Under Trump
+criminality_comparison <- az_arrests_clean %>%
+  filter(arrest_type == "Non-Custodial") %>%
+  mutate(
+    period = if_else(apprehension_date < inauguration_date, "Pre-Trump", "Under Trump"),
+    no_conviction = apprehension_criminality %in% 
+      c("3 Other Immigration Violator", "2 Pending Criminal Charges")
+  ) %>%
+  group_by(period) %>%
+  summarise(
+    total = n(),
+    no_conviction = sum(no_conviction),
+    pct_no_conviction = (no_conviction / total) * 100
+  )
+
+write_csv(criminality_comparison, "criminality_pre_vs_post_trump.csv")
+```
